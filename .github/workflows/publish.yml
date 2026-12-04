@@ -44,7 +44,7 @@ jobs:
               )
           print(f"Building {project['name']} {project['version']} from {actual}")
           PY
-      - run: uv sync --group dev
+      - run: uv sync --group dev --group training --group authoring
       - run: uv run --no-sync pytest
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
