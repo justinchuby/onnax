@@ -1,24 +1,26 @@
 # onnax
 
 **JAX-inspired transformations for ONNX graphs.** Batch independent examples
-with `vmap`, differentiate with `grad`, `jvp`, and `vjp`, and save the result as
-ordinary ONNX. Built on [ONNX IR](https://github.com/onnx/ir-py).
+with `vmap`, differentiate with `grad`, `jvp`, and `vjp`, and export ordinary
+ONNX models. Built on [ONNX IR](https://github.com/onnx/ir-py).
 
-Experimental alpha software.
+[Documentation](https://www.justinchuby.com/onnax/) · [Quickstart](https://www.justinchuby.com/onnax/guide.html) · [API Reference](https://www.justinchuby.com/onnax/api.html) · [Examples](https://github.com/justinchuby/onnax/tree/main/examples) · [WebGPU Jelly Playground](https://www.justinchuby.com/onnax/jelly/)
 
 ## Install
 
 Requires Python 3.11+:
 
 ```shell
-python -m pip install onnax==0.1.0
+python -m pip install onnax
 ```
 
-This README describes `main`. Recent additions, including
-global rule decorators, `HoistLinearCoefficientsPass`, and GELU/PReLU/HardSigmoid/HardSwish autodiff, are not included in the
-`v0.1.0` release tag. Install from source below to use these development features.
+Include the optional PyTorch autograd integration (`onnax.torch`):
 
-To develop from source:
+```shell
+python -m pip install "onnax[torch]"
+```
+
+To install from source:
 
 ```shell
 git clone https://github.com/justinchuby/onnax.git
@@ -28,8 +30,8 @@ python -m pip install .
 
 ## Transform a model
 
-This complete example builds a scalar loss, then creates new gradient, batched,
-and Hessian-vector-product graphs. It does not execute them.
+Build a scalar-loss graph, then generate gradient, batched, directional, and
+Hessian-vector-product ONNX models:
 
 ```python
 import onnx_ir as ir
@@ -64,92 +66,74 @@ ir.save(per_example, "per_example.onnx")
 ir.save(hvp, "hvp.onnx")
 ```
 
-The functional transforms accept `ir.Model`, `ir.Graph`, `ir.GraphView` and
-`onnx.ModelProto`. Each returns the same container type; a `GraphView` returns
-an independent `ir.Graph`. Source objects remain unchanged.
+### Core transformations
 
-Every transform retains all primal outputs before appended derivatives. `grad` selects one
-rank-zero loss and uses an implicit unit seed. `jvp` and `vjp` instead append
-explicit runtime tangent/cotangent inputs; feed seeds with exactly the selected
-primal's shape and dtype. Inspect the returned graph's inputs and outputs for
-collision-resolved names.
+| Function | Pass | Output |
+| --- | --- | --- |
+| `grad(model, inputs=..., output=...)` | `GradPass` | Primal outputs + scalar-loss gradients (implicit unit seed) |
+| `jvp(model, inputs=..., outputs=...)` | `JvpPass` | Primal outputs + Jacobian-vector products (appends tangent inputs) |
+| `vjp(model, inputs=..., outputs=...)` | `VjpPass` | Primal outputs + vector-Jacobian products (appends cotangent inputs) |
+| `vmap(model, in_axes=..., out_axes=0)` | `VmapPass` | Batched graph mapping independent examples or directions |
 
-Selections are ordered graph names, not `argnums`. By default, derivatives
-select FLOAT/DOUBLE runtime inputs, excluding initializers. Select stored
-parameters explicitly; they retain their stored primal values. In `vmap`,
-`None` keeps runtime parameters shared, and initializers are always shared.
-`vmap(grad(...))` produces per-example gradients, not gradients of a
-batch-reduced loss. On a reverse graph, `jvp` defaults to differentiating the
-generated derivatives, so `hvp` above retains the loss and gradient and appends
-the HVP.
+Key contracts:
 
-See the authoritative Python API docstrings for
-[`vmap`, `grad`, `jvp`, and `vjp`](https://github.com/justinchuby/onnax/blob/main/src/onnax/_functional.py),
-and their compatible
-[`VmapPass`](https://github.com/justinchuby/onnax/blob/main/src/onnax/_batching/_transform.py)
-and [autodiff passes](https://github.com/justinchuby/onnax/blob/main/src/onnax/_autodiff/_transform.py)
-for full operator, shape, selection, and composition contracts.
-Runnable examples cover [batching](https://github.com/justinchuby/onnax/blob/main/examples/vmap.py),
-[autodiff and nonzero HVPs](https://github.com/justinchuby/onnax/blob/main/examples/autodiff.py),
-and [per-example parameter gradients](https://github.com/justinchuby/onnax/blob/main/examples/per_example_gradients.py).
+- **Source-preserving containers:** Functional transforms accept `ir.Model`,
+  `ir.Graph`, `ir.GraphView`, and `onnx.ModelProto`, returning the matching
+  container (`GraphView` returns an independent `ir.Graph`) without mutating
+  inputs.
+- **Name-based selection:** Inputs and outputs are selected by graph or
+  initializer name rather than positional `argnums`. Omitted selections default
+  to runtime `FLOAT`/`DOUBLE` graph inputs and outputs; explicitly selected
+  initializers keep their stored primal values.
+- **Composable derivatives:** Compose `vmap(grad(...))` for per-example
+  gradients, `jvp(grad(...))` for Hessian-vector products, and `vjp(grad(...))`
+  for transposed mixed products in implicit differentiation.
+- **Broad ONNX coverage (opsets 18–28):** Covers elementwise math and
+  activations, variadic extrema and reductions, linear algebra (`MatMul`,
+  `Gemm`), convolutions, pooling, image resizing, indexing, layout ops, and
+  [fused transformer operators](https://www.justinchuby.com/onnax/fused-autodiff.html)
+  (`Attention`, `RMSNormalization`, `LayerNormalization`, `RotaryEmbedding`,
+  `Swish`).
 
-[Fused operator derivatives](https://www.justinchuby.com/onnax/fused-autodiff.html)
-retain Attention, RMSNormalization, LayerNormalization, RotaryEmbedding and
-Swish forward nodes while generating JVPs, VJPs and Hessian-vector products.
+See the [Quickstart](https://www.justinchuby.com/onnax/guide.html),
+[API Reference](https://www.justinchuby.com/onnax/api.html), and runnable
+examples for [batching](https://github.com/justinchuby/onnax/blob/main/examples/vmap.py),
+[autodiff and HVPs](https://github.com/justinchuby/onnax/blob/main/examples/autodiff.py),
+[per-example gradients](https://github.com/justinchuby/onnax/blob/main/examples/per_example_gradients.py),
+and the interactive [WebGPU Jelly playground](https://www.justinchuby.com/onnax/jelly/).
 
-Autodiff includes standard GELU and its `approximate="tanh"` variant for ONNX
-opsets 20 through 28, including Hessian-vector products and batched gradients.
-The derivative uses the same approximation as the source operator.
-PReLU supports gradients for both data and its learnable broadcast slope tensor,
-including stored-parameter selections, HVPs, and per-example parameter gradients.
-HardSigmoid (including custom alpha/beta) and HardSwish support JVP, VJP,
-HVPs, and batched gradients across opsets 18 through 28. At clipping boundaries,
-HardSigmoid selects zero slope; HardSwish selects zero at the lower boundary and
-one at the upper boundary. Both select zero curvature at the boundaries.
-Celu supports JVP, VJP, HVPs, and batching with finite alpha > 0.
-At zero it selects the nonpositive branch curvature 1/alpha; a classical second
-derivative need not exist there. DOUBLE Celu models require ONNX opset 28.
-ThresholdedRelu supports JVP, VJP, HVPs, and batching. It selects zero slope
-and curvature at its threshold, a convention at this nonsmooth boundary.
-Abs now supports HVPs through its Sign pullback. Sign has a zero-derivative
-convention everywhere, including at zero, and Abs retains its zero slope at zero.
-These conventions permit piecewise differentiation; they do not claim classical
-derivatives at discontinuities or second derivatives at nonsmooth points.
-Atan supports JVP, VJP, HVPs and batching, using a bounded reciprocal
-expression to avoid squaring large inputs in its derivative.
-Asinh supports JVP, VJP, HVPs, and batching, with bounded intermediate values
-to preserve gradients and curvature for large finite inputs.
-Acosh and Atanh support JVP, VJP, HVPs, and batching on their smooth domains
-(x > 1 and |x| < 1 respectively); endpoint derivatives are singular. Acosh
-avoids squaring large inputs, and Atanh retains small curvature near zero.
-Asin and Acos support JVP, VJP, HVPs, and batching for inputs strictly inside
-(-1, 1); their derivatives are singular at the endpoints.
-Sigmoid and Tanh derivatives use stable exponential tails to retain small
-FLOAT gradients and HVPs even when primal outputs round to saturation.
-Variadic Max and Min support JVP, VJP, HVPs, and batching for finite inputs.
-Tied extrema share derivatives equally across all operand occurrences, including
-inactive and repeated inputs; higher-order derivatives hold these choices fixed.
-This is a convention at ties, where classical derivatives need not exist.
-Variadic Sum and Mean support differentiation with broadcasting and repeated
-operands; Mean always divides by the total input count, including inactive inputs.
-ReduceSumSquare and ReduceL1 support direct differentiation, HVPs, and batching,
-including runtime axes and `noop_with_empty_axes`. Their non-reduction steps
-(square or absolute value) still apply when the reduction itself is a no-op.
-ReduceL1 uses the same zero-slope/zero-curvature convention as Abs at zero.
-ReduceLogSum supports JVP, VJP, HVPs, and batching wherever each reduced sum
-is positive. Runtime axes and no-op reductions are supported; no-op mode still
-applies Log. Its derivative reuses the primal result without repeating the sum.
+## Train with PyTorch
 
-Try the [hosted WebGPU jelly playground](https://www.justinchuby.com/onnax/jelly/): drag a spring sheet
-with matrix-free Newton-CG, powered by exported
-`grad` and `jvp(grad(...))` ONNX graphs. See the [documentation site](https://www.justinchuby.com/onnax/)
-and [playground source and run instructions](https://github.com/justinchuby/onnax/blob/main/examples/jelly).
+`onnax.torch.OnnxModule` connects an ONNX graph to PyTorch autograd so standard
+PyTorch optimizers or Hugging Face `Trainer` can update selected parameters while
+ONNX sessions execute forward and VJP graphs:
+
+```python
+import torch
+
+from onnax.torch import OnnxModule
+
+weights = {"weight": torch.tensor([1.0, 2.0])}
+with OnnxModule("model.onnx", weights, outputs=["prediction"]) as model:
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-2)
+    optimizer.zero_grad()
+    loss = (model(x=torch.tensor([3.0, 4.0])) - 10.0).square().mean()
+    loss.backward()
+    optimizer.step()
+    model.export("trained-module")
+```
+
+Use `save_activations=True` to reuse forward intermediates during backward,
+`eager_gradients=True` to evaluate a scalar ONNX loss and its gradients in one
+session call, or `CheckpointedModule` to split large models across named
+activation checkpoints. See the
+[PyTorch training guide](https://www.justinchuby.com/onnax/torch.html) and
+[model workflows](https://www.justinchuby.com/onnax/models.html).
 
 ## Optimize generated models
 
-For deployment, we recommend applying the **ONNXScript optimizer** after composing
-the desired transforms. Install `onnxscript` separately; it is an optional export
-dependency, not required by onnax:
+Compose transformations first, then optimize a cloned copy for deployment with
+the optional `onnxscript` optimizer:
 
 ```python
 import onnx_ir as ir
@@ -160,22 +144,14 @@ optimized = optimizer.optimize(per_example.clone(), onnx_shape_inference=False)
 ir.save(optimized, "per_example.optimized.onnx")
 ```
 
-The example loads the model saved above. `optimizer.optimize` mutates IR models,
-so clone first when retaining the original. This disables the optimizer's ONNX
-shape-inference option; onnax has already inferred the transformed model's shapes.
-Check and numerically validate the optimized graph with representative inputs,
-especially before applying another differentiation transform. Keep the original
-transform graph for further composition and optimize a deployment copy.
+Keep the unoptimized transform output when applying further differentiation, and
+validate optimized deployment graphs on representative inputs.
 
-Autodiff already emits fixed-axis broadcast reductions when both operand and
-broadcast-result shapes are concrete, and skips reductions when shapes match.
-Unknown or symbolic sizes retain runtime shape handling. Deployment optimization
-can additionally fold constants and share computation across the composed graph;
-it is separate from differentiation. The jelly exporter uses ONNXScript for this
-step and disables ONNX Runtime graph optimization during browser execution.
+onnax also ships targeted graph passes for derivative workloads:
 
-For repeated directional products, use the optional
-[`HoistLinearCoefficientsPass`](https://github.com/justinchuby/onnax/blob/main/src/onnax/_linear.py) before ONNXScript optimization:
+- **`HoistLinearCoefficientsPass`** factors elementwise linear islands (such as
+  `a * v + b * v -> v * (a + b)`) to expose direction-independent work before
+  CSE in repeated HVP or JVP evaluations (opt-in floating-point reassociation):
 
 ```python
 import onnx_ir as ir
@@ -191,56 +167,16 @@ optimized = optimizer.optimize(factored, onnx_shape_inference=False)
 ir.save(optimized, "hvp.optimized.onnx")
 ```
 
-The pass factors elementwise linear islands such as `a * v + b * v` into
-`v * (a + b)`, exposing direction-independent work for later CSE. Select one
-or more runtime inputs; coefficients must be independent of every selection.
-It returns a clone and needs no ONNXScript dependency itself. It preserves
-nonlinear operations, matrix products, functions, and subgraphs as boundaries;
-it does not prove the entire model is linear. `max_terms=64` bounds the number
-of dependent bases represented per island.
-Overloaded calls remain opaque. Models defining local functions that shadow
-emitted standard operators are left unchanged; explicitly inline those
-functions first if factoring their bodies is intended.
-
-This is an explicit opt-in to floating-point reassociation: rounding, overflow,
-underflow, signed zeros, and non-finite behavior may change, even for finite
-inputs. Validate numerical tolerances for the intended workload. Coefficients
-are computed from the current runtime inputs, not cached across executions.
-
-## Development
-
-The first workload milestone is [LoRA fine-tuning](https://www.justinchuby.com/onnax/lora.html).
-See the [workload roadmap](https://www.justinchuby.com/onnax/roadmap.html).
-Install development and example dependencies with `uv sync --group dev --group training`
-before running the complete test suite.
-
-Ruff lint and formatting are both required.
-Numerical ONNX Runtime tests disable graph optimization to validate the actual
-generated artifacts independently of runtime optimizer cleanup.
-Use absolute imports in library modules and native ONNX IR APIs for model and
-tensor construction, including README snippets and examples. Direct ONNX schema,
-checker, serialization, and reference-evaluator APIs are valid interoperability
-boundaries; protobuf construction helpers are reserved for interoperability tests.
-
-### Contributing diagnostics
-
-All user-reachable errors must explain what failed, show the relevant actual
-versus expected values, and give a concrete, accurate corrective action.
-For operator failures include the transform mode, domain/operator, effective
-opset, and node name or output location, with only the offending input's
-shape/dtype/axis/control metadata as needed. Never dump tensor contents.
-Selection errors should list available graph names; version errors should state
-the actual version and supported interval. Keep remedies specific.
-
-## License
-
-[MIT](https://github.com/justinchuby/onnax/blob/main/LICENSE).
+- **`FuseAttentionVJPPass`** and **`FuseBroadcastAdjointsPass`** package
+  generated attention pullbacks and dynamic broadcast reductions into portable
+  `pkg.onnax` local functions so runtimes with native kernels can dispatch fused
+  implementations while standard ONNX runtimes execute the fallback function body.
+  See [Graph optimization and memory](https://www.justinchuby.com/onnax/fused-autodiff.html).
 
 ## Extend transformation rules
 
-Import a plugin once to register rules globally. Calls stay `onnax.jvp(model)`,
-`onnax.grad(model)`, and `onnax.vmap(model, ...)`; pass objects also read the latest
-registrations when invoked.
+Register custom operator rules globally with `@onnax.register_jvp`,
+`@onnax.register_vjp`, and `@onnax.register_batching`:
 
 ```python
 from collections.abc import Mapping, Sequence
@@ -258,42 +194,44 @@ def square_jvp(
     return [ctx.op("Mul", ctx.op("Mul", ctx.scalar(x, 2), x), tangents[0])]
 ```
 
-Use `register_vjp` for reverse rules shared by `vjp` and `grad`, and
-`register_batching` for `vmap`. The complete runnable
-[custom rules example](https://github.com/justinchuby/onnax/blob/main/examples/custom_rules.py) registers all three and validates
-JVP, VJP, gradients, HVPs, and per-example gradients. Extensions use public
-`AutodiffContext` and `BatchingContext` helpers; no private imports are needed.
+Rules are keyed by `(domain, op_type)` and an inclusive opset interval, use
+public `AutodiffContext` and `BatchingContext` helpers, and can override
+built-in rules within their registered version range. See
+[`examples/custom_rules.py`](https://github.com/justinchuby/onnax/blob/main/examples/custom_rules.py)
+for a complete JVP, VJP, and batching extension example.
 
-Registrations are keyed by domain, operator name, and an explicit inclusive
-opset interval. Later registrations override builtins or earlier extensions within
-the new interval; earlier rules remain active outside that interval. Invalid
-registrations leave existing rules unchanged.
-Each transform takes a stable snapshot, including during concurrent registration.
-Import plugins before invoking transforms. Registration is process-local and is
-not serialized into exported models.
+## Development
 
-A JVP callback returns one tangent per output; a VJP callback returns exactly the
-requested input-index contributions. Batching callbacks update the cloned node
-and register each output's example rank and mapped state. `ctx.elementwise(node)`
-handles operators with ordinary elementwise broadcasting; use
-`prepare`, `align`, and `register` for other batching contracts. Example ranks
-exclude the leading batch axis.
+Install development, training, and documentation dependencies with
+[uv](https://docs.astral.sh/uv/):
 
-Rules supply transformation semantics, not runtime kernels or inference schemas.
-Provide an ONNX function or runtime implementation for custom primal operators,
-and annotate tensor dtypes/ranks when inference cannot determine them. Select
-floating inputs explicitly when custom operands include nondifferentiable data.
-Callbacks should build new values through the context and treat existing tensor
-payloads as read-only. Randomness, subgraphs, and overloaded calls remain restricted.
+```shell
+uv sync --group dev --group training
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy
+```
 
-### Build the documentation
+Build the Sphinx documentation site locally:
 
-The Sphinx site follows onnx-ir: Furo, MyST-NB, MathJax, autodoc and Napoleon.
-Run `uv sync --group docs`, then
-`uv run sphinx-build -W --keep-going -b html docs docs/_build/html`.
-The deployment workflow builds Jelly separately and assembles both into `_site/`.
+```shell
+uv sync --group docs
+uv run sphinx-build -W --keep-going -b html docs docs/_build/html
+```
 
-Keep tutorials focused on the model, mathematics, runnable workflow and validation.
-Place detailed measurements and numerical investigations under the experiment
-index. Add new pages to the relevant topic overview rather than the root
-navigation; keep the roadmap focused on current priorities.
+Contributor conventions:
+
+- Use absolute imports and native `onnx_ir` APIs (`ir.Graph`, `ir.tape.Tape`,
+  `ir.val`, `ir.tensor`) rather than `onnx.helper` or `onnx.numpy_helper`.
+- Disable runtime graph optimizations in numerical ONNX Runtime tests so tests
+  exercise the generated graphs directly.
+- Make user-facing errors actionable: state what failed, show relevant actual vs.
+  expected metadata (never tensor contents), and give a concrete fix.
+
+See the [training tutorials](https://www.justinchuby.com/onnax/training.html) and
+[roadmap](https://www.justinchuby.com/onnax/roadmap.html) for ongoing workloads.
+
+## License
+
+[MIT](https://github.com/justinchuby/onnax/blob/main/LICENSE).
